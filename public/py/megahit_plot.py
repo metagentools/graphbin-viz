@@ -11,6 +11,8 @@ import re
 import time
 from collections import defaultdict
 
+import numpy as np
+
 from igraph import Graph
 from igraph import plot as ig_plot
 
@@ -19,6 +21,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.colors as mcolors
 import matplotlib.pyplot as plt
+from matplotlib.collections import LineCollection
 
 from bidictmap import BidirectionalMap
 
@@ -49,10 +52,70 @@ def generate_distinct_colours(bins):
 def draw_graph_with_matplotlib(
     graph, out_name, visual_style, dpi=300, width=2000, height=2000
 ):
+    """
+    Draw an igraph graph with matplotlib, batched for speed.
+
+    igraph's own matplotlib plot() backend (ig_plot) creates one Patch per
+    vertex and one Line2D per edge, which is O(n) individual-artist creation
+    and dominates wall time on graphs with tens of thousands of nodes -- far
+    more than the force-directed layout itself costs. This draws the same
+    picture (same layout coordinates, same per-vertex colour/size/label)
+    using matplotlib's batched collection primitives instead: a single
+    scatter() call for all vertices (size can be a scalar or a per-vertex
+    array, as vertex_sizes_from_coverage() produces) and a single
+    LineCollection for all edges. Per-vertex labels are still drawn
+    individually, since matplotlib has no batched text primitive.
+    """
+    layout = visual_style["layout"]
+    coords = np.asarray(layout.coords, dtype=float)
+
     fig_width_in = width / dpi
     fig_height_in = height / dpi
     fig, ax = plt.subplots(figsize=(fig_width_in, fig_height_in), dpi=dpi)
-    ig_plot(graph, target=ax, **visual_style)
+
+    edge_list = graph.get_edgelist()
+    if edge_list:
+        segments = coords[np.array(edge_list)]
+        lc = LineCollection(
+            segments,
+            colors=visual_style.get("edge_color", "#999999"),
+            linewidths=visual_style.get("edge_width", 0.4),
+            zorder=1,
+        )
+        ax.add_collection(lc)
+
+    # vertex_size arrives in PIXELS (vertex_sizes_from_coverage() scales a
+    # pixel base_size by coverage), relative to the width x height canvas.
+    # matplotlib's scatter() `s` is POINTS^2, a physical size independent of
+    # dpi/axis scale, so convert px -> pt (pt = px * 72 / dpi) before
+    # squaring -- otherwise vertex_size=50px becomes a ~0.78-inch marker and
+    # thousands of them merge into solid blobs instead of discrete dots.
+    vertex_size_px = visual_style.get("vertex_size", 3)
+    vertex_size_pt = np.asarray(vertex_size_px, dtype=float) * 72.0 / dpi
+    marker_area = vertex_size_pt ** 2
+    colours = graph.vs["color"] if "color" in graph.vertex_attributes() else "#3366cc"
+    ax.scatter(
+        coords[:, 0], coords[:, 1],
+        s=marker_area,
+        c=colours,
+        linewidths=0,
+        zorder=2,
+    )
+
+    if visual_style.get("vertex_label", True) is not None and "label" in graph.vertex_attributes():
+        label_size = visual_style.get("vertex_label_size", 6)
+        for (x, y), label in zip(coords, graph.vs["label"]):
+            ax.annotate(label, (x, y), fontsize=label_size, ha="center", va="center", zorder=3)
+
+    ax.set_aspect("equal")
+    ax.axis("off")
+    xmin, ymin = coords.min(axis=0)
+    xmax, ymax = coords.max(axis=0)
+    pad_x = max(xmax - xmin, 1.0) * 0.03
+    pad_y = max(ymax - ymin, 1.0) * 0.03
+    ax.set_xlim(xmin - pad_x, xmax + pad_x)
+    ax.set_ylim(ymin - pad_y, ymax + pad_y)
+
     fig.savefig(out_name, dpi=dpi, bbox_inches="tight")
     plt.close(fig)
 

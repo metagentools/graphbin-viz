@@ -14,6 +14,7 @@ matplotlib.use("Agg")  # non-interactive backend
 import matplotlib.pyplot as plt
 import matplotlib.colors as mcolors
 import matplotlib.pyplot as plt
+from matplotlib.collections import LineCollection
 
 from igraph import plot as ig_plot
 
@@ -47,16 +48,80 @@ def generate_distinct_colours(bins: int):
 
 def draw_graph_with_matplotlib(graph, out_name, visual_style, dpi=300, width=2000, height=2000, image_type="png"):
     """
-    Draw an igraph graph using matplotlib backend instead of cairo.
+    Draw an igraph graph with matplotlib, batched for speed.
+
+    igraph's own matplotlib plot() backend (ig_plot) creates one Patch per
+    vertex and one Line2D per edge, which is O(n) individual-artist creation
+    and dominates wall time on graphs with tens of thousands of nodes --
+    far more than the force-directed layout itself costs. This draws the
+    same picture (same layout coordinates, same per-vertex colour/size/label)
+    using matplotlib's batched collection primitives instead: a single
+    scatter() call for all vertices and a single LineCollection for all
+    edges. Per-vertex labels are still drawn individually, since matplotlib
+    has no batched text primitive -- they're the one part of the drawing
+    that still scales per-node, though they cost much less than the old
+    per-vertex/per-edge patches did.
 
     width/height are in pixels; we convert to inches for matplotlib's figsize.
     """
+    layout = visual_style["layout"]
+    coords = np.asarray(layout.coords, dtype=float)
+
     # px -> inches
     fig_width_in = width / dpi
     fig_height_in = height / dpi
 
     fig, ax = plt.subplots(figsize=(fig_width_in, fig_height_in), dpi=dpi)
-    ig_plot(graph, target=ax, **visual_style)
+
+    # Edges: one LineCollection instead of one Line2D per edge.
+    edge_list = graph.get_edgelist()
+    if edge_list:
+        segments = coords[np.array(edge_list)]
+        lc = LineCollection(
+            segments,
+            colors=visual_style.get("edge_color", "#999999"),
+            linewidths=visual_style.get("edge_width", 0.4),
+            zorder=1,
+        )
+        ax.add_collection(lc)
+
+    # Vertices: one scatter() call instead of one Patch per vertex.
+    #
+    # vertex_size arrives in PIXELS, sized relative to the width x height
+    # canvas (the same convention the old igraph/cairo-style backend used).
+    # matplotlib's scatter() wants its `s` in POINTS^2 (a physical size,
+    # independent of dpi or axis scale), so it must be converted via the
+    # standard px -> pt formula (pt = px * 72 / dpi) before squaring --
+    # skipping this is what previously turned vertex_size=50px into a
+    # ~0.78-inch marker and merged thousands of them into solid blobs.
+    vertex_size_px = visual_style.get("vertex_size", 3)
+    vertex_size_pt = np.asarray(vertex_size_px, dtype=float) * 72.0 / dpi
+    marker_area = vertex_size_pt ** 2
+    colours = graph.vs["color"] if "color" in graph.vertex_attributes() else "#3366cc"
+    ax.scatter(
+        coords[:, 0], coords[:, 1],
+        s=marker_area,
+        c=colours,
+        linewidths=0,
+        zorder=2,
+    )
+
+    # Labels: per-vertex (no batched text primitive in matplotlib), skipped
+    # only if visual_style explicitly disables them.
+    if visual_style.get("vertex_label", True) is not None and "label" in graph.vertex_attributes():
+        label_size = visual_style.get("vertex_label_size", 6)
+        for (x, y), label in zip(coords, graph.vs["label"]):
+            ax.annotate(label, (x, y), fontsize=label_size, ha="center", va="center", zorder=3)
+
+    ax.set_aspect("equal")
+    ax.axis("off")
+    xmin, ymin = coords.min(axis=0)
+    xmax, ymax = coords.max(axis=0)
+    pad_x = max(xmax - xmin, 1.0) * 0.03
+    pad_y = max(ymax - ymin, 1.0) * 0.03
+    ax.set_xlim(xmin - pad_x, xmax + pad_x)
+    ax.set_ylim(ymin - pad_y, ymax + pad_y)
+
     save_kwargs = {"dpi": dpi, "bbox_inches": "tight"}
     fig.savefig(out_name, **save_kwargs)
     plt.close(fig)
@@ -331,12 +396,11 @@ def run(args):
     visual_style["bbox"] = (width, height)
     visual_style["margin"] = margin
 
-    # Set vertex size (points for SVG/PDF with matplotlib backend)
-    if image_type == "png":
-        visual_style["vertex_size"] = vsize
-    else:
-        vsize_points = (vsize * 72.0) / dpi
-        visual_style["vertex_size"] = vsize_points
+    # Vertex size in pixels, relative to the width x height canvas.
+    # draw_graph_with_matplotlib() converts this to matplotlib points
+    # internally (using the same dpi), so every image_type is handled
+    # the same way here -- no separate png/svg/pdf branch needed.
+    visual_style["vertex_size"] = vsize
 
     # Set vertex lable size
     visual_style["vertex_label_size"] = lsize
@@ -415,12 +479,11 @@ def run(args):
     visual_style["bbox"] = (width, height)
     visual_style["margin"] = margin
 
-    # Set vertex size (points for SVG/PDF with matplotlib backend)
-    if image_type == "png":
-        visual_style["vertex_size"] = vsize
-    else:
-        vsize_points = (vsize * 72.0) / dpi
-        visual_style["vertex_size"] = vsize_points
+    # Vertex size in pixels, relative to the width x height canvas.
+    # draw_graph_with_matplotlib() converts this to matplotlib points
+    # internally (using the same dpi), so every image_type is handled
+    # the same way here -- no separate png/svg/pdf branch needed.
+    visual_style["vertex_size"] = vsize
 
     # Set vertex lable size
     visual_style["vertex_label_size"] = lsize
