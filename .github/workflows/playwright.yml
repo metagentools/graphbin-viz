@@ -21,8 +21,37 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Get installed Playwright version
+        id: playwright-version
+        run: |
+          echo "version=$(node -e "console.log(require('./node_modules/@playwright/test/package.json').version)")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-browsers-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
+
+      # The browser download hits Playwright's CDN directly and occasionally
+      # fails fast with a gateway/CDN error rather than a slow timeout, so
+      # retry a few times before giving up the job over a transient hiccup.
       - name: Install Playwright browsers
-        run: npx playwright install --with-deps
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: |
+          for attempt in 1 2 3; do
+            npx playwright install --with-deps && exit 0
+            echo "Playwright browser install failed (attempt $attempt/3)"
+            [ "$attempt" -lt 3 ] && sleep 10
+          done
+          echo "Playwright browser install failed after 3 attempts"
+          exit 1
+
+      # When the browsers are already cached, only the OS-level dependencies
+      # (no browser download) still need installing.
+      - name: Install Playwright OS dependencies
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: npx playwright install-deps
 
       - name: Run Playwright
         run: npm run test:e2e
