@@ -67,6 +67,16 @@ function RampEnd({ caption, value, align }) {
 // per-dataset min/max the raw feature channels use below.
 const FIXED_PERCENT_RANGE = { confidence: [0, 1], disagreement: [0, 1] };
 
+// The confidence ramp's colour comes from uncertainty, not confidence (see
+// createColorForNode: it shades by nodeUncertainty(n) so the contigs needing
+// attention stand out). So the raw [0, 1] domain above is an uncertainty
+// domain. Flip it when printing the confidence ramp's end labels so the
+// percentage agrees with its own caption ("high confidence" reads 100%, not
+// 0%) and with the per-contig tooltip, which already reports
+// confidence as (1 - uncertainty) * 100. Disagreement has no such mismatch --
+// its domain already *is* disagreement -- so it is left alone.
+const PERCENT_IS_INVERSE = { confidence: true };
+
 // What the flat "no value" swatch means for each ramp mode -- it is not the
 // zero-value end of the ramp, it is "this channel has nothing to report for
 // this contig", and those are different enough situations to spell out
@@ -85,8 +95,11 @@ function LegendRamp({ mode, extents }) {
   let hiText;
   const fixedRange = FIXED_PERCENT_RANGE[mode];
   if (fixedRange) {
-    loText = `${Math.round(fixedRange[0] * 100)}%`;
-    hiText = `${Math.round(fixedRange[1] * 100)}%`;
+    const invert = PERCENT_IS_INVERSE[mode];
+    const lo = invert ? 1 - fixedRange[0] : fixedRange[0];
+    const hi = invert ? 1 - fixedRange[1] : fixedRange[1];
+    loText = `${Math.round(lo * 100)}%`;
+    hiText = `${Math.round(hi * 100)}%`;
   } else {
     // For the raw-data channels the two ends of the ramp are only useful if
     // they say what "low" and "high" actually mean for this dataset -- a bare
